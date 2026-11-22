@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=TouchMouse
+Comment=用 iPhone 控制这台电脑（配对面板）
+Exec=xdg-open http://127.0.0.1:47655
+Icon=input-mouse
+Terminal=false
+Categories=Utility;Network;
+Keywords=touchpad;mouse;remote;

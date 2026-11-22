@@ -1,0 +1,25 @@
+[package]
+name = "tm-agent"
+version = "0.1.0"
+edition = "2021"
+description = "TouchMouse desktop agent: remote touchpad/mouse receiver"
+
+[lib]
+name = "tm_agent"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tm-agent"
+path = "src/bin/agent.rs"
+
+[[bin]]
+name = "tm-sim"
+path = "src/bin/sim.rs"
+
+[profile.release]
+lto = true
+opt-level = 3
+strip = true
+
+[dependencies]
+qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }

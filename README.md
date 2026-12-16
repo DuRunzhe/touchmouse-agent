@@ -1,5 +1,7 @@
 # TouchMouse Agent
 
+**中文** | [English](README.en.md)
+
 TouchMouse 的**桌面端**：把 iPhone / iPad 变成电脑的触控板和鼠标，通过 Wi-Fi 局域网连接。本仓库包含 Rust Agent（macOS / Linux 输入注入）、macOS 菜单栏 App、Linux 托盘、线协议规范与测试向量。
 
 > 手机端 App（Flutter）是独立仓库，不在本仓库中；它通过局域网发现或配对二维码与本 Agent 连接。协议与流程见 [docs/protocol.md](docs/protocol.md)。
@@ -8,7 +10,7 @@ TouchMouse 的**桌面端**：把 iPhone / iPad 变成电脑的触控板和鼠�
 
 | 平台 | 桌面端形态 | 注入方式 | 状态 |
 |---|---|---|---|
-| macOS | 菜单栏 App（内置 Agent） | `CGEvent` | ✅ 已验证 |
+| macOS（Apple Silicon / Intel） | 菜单栏 App（内置 Agent） | `CGEvent` | ✅ 已验证 |
 | Linux X11 | 托盘 + 面板 + 命令行 | `XTest`（鼠标/键盘） | ✅ 已实机验证 |
 | Linux Wayland | 托盘 + 面板 + 命令行 | `uinput` 虚拟鼠标/键盘 | ✅ 已实机验证 |
 | Windows | — | `SendInput` | ⬜ 计划中 |
@@ -24,6 +26,45 @@ docs/         架构、协议、Linux 支持、授权与能力引导
 scripts/      构建 / 安装 / 验证脚本
 .github/      CI：macOS / Linux / Windows 上运行 cargo test 与 release 构建
 ```
+
+## 安装
+
+### 一键安装（macOS / Linux）
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/DuRunzhe/touchmouse-agent/main/scripts/install.sh | sh
+```
+
+可选 `VERSION=0.0.1` 固定版本、`PREFIX=/usr/local/bin` 改安装目录。
+macOS（Apple Silicon 与 Intel）会同时安装公证过的 `TouchMouse.app` 与命令行二进制；
+Linux 会安装 `tm-agent`、`tm-sim`、托盘脚本与桌面入口。
+
+### Homebrew（macOS / Linux）
+
+本仓库同时是 Homebrew tap，公式与 Cask 在 `Formula/`、`Casks/` 下：
+
+```bash
+brew tap DuRunzhe/touchmouse-agent https://github.com/DuRunzhe/touchmouse-agent
+brew trust DuRunzhe/touchmouse-agent
+
+brew install DuRunzhe/touchmouse-agent/touchmouse-agent   # 命令行 Agent
+brew install --cask DuRunzhe/touchmouse-agent/touchmouse  # macOS 菜单栏 App
+```
+
+> Homebrew 7 起第三方 tap 需先 `brew trust`；Linux 公式只安装二进制与托盘脚本，
+> macOS Cask 同时支持 arm64 与 x86_64（两者都是 Developer ID 签名并公证的 App）。
+
+### GitHub Release
+
+每个 `v*` 标签由 `.github/workflows/release.yml` 自动构建并发布：
+
+- `touchmouse-agent-aarch64-apple-darwin.tar.gz` / `touchmouse-agent-x86_64-apple-darwin.tar.gz`
+- `touchmouse-agent-aarch64-unknown-linux-gnu.tar.gz` / `touchmouse-agent-x86_64-unknown-linux-gnu.tar.gz`
+- `touchmouse-agent-aarch64-apple-darwin.app.tar.gz` / `touchmouse-agent-x86_64-apple-darwin.app.tar.gz`（Developer ID 签名 + 公证的 `TouchMouse.app`，Apple Silicon / Intel 各一份）
+- 每个资产旁附带 `.sha256` 校验文件
+
+Windows 目前只参与 CI 编译与测试，暂不发布 Release 产物（注入后端尚未实现）。
+Apple 平台签名/公证所需的 GitHub secrets 与 variables 见 [docs/release.md](docs/release.md)。
 
 ## 快速开始
 
@@ -59,6 +100,10 @@ cargo build --release
 菜单栏出现鼠标图标，点开后按授权状态分三态：未授权「辅助功能」时只显示引导卡；
 已授权但未开启「自动化」时显示二维码/配对码 + 能力表，增强手势置灰并提供「开启增强手势」；
 全部授权后所有能力点亮。连接时图标变为实心。App 内置 Agent 二进制，退出时一并停止。
+
+菜单里的「设置」可切换 15 种界面语言（跟随系统、简体中文、繁體中文、English、日本語、한국어、Bahasa Indonesia、Bahasa Melayu、Tiếng Việt、Español、Français、Italiano、Deutsch、Русский、Türkçe）
+并开启「登录时启动」；「关于」里显示版本与项目链接，并可检查更新、一键下载对应架构的公证 App、校验 sha256 后替换重启。
+构建脚本默认编译当前 Mac 的架构，可用 `MENUBAR_ARCH=x86_64 ./scripts/build-menubar.sh` 交叉编译 Intel 版本。
 详见 [docs/onboarding.md](docs/onboarding.md)。
 
 ### Linux
@@ -117,3 +162,7 @@ cargo test
 
 代码以 [MIT](LICENSE) 许可发布。「TouchMouse」名称、Logo、应用图标及相关品牌标识不随
 MIT 许可证授权，二次分发请改名并替换图标，详见 [TRADEMARK.md](TRADEMARK.md)。
+
+---
+
+**中文** | [English](README.en.md)

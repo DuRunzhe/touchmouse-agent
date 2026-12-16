@@ -1,13 +1,33 @@
 name: ci
-on: [push, pull_request]
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
 jobs:
-  agent:
+  test:
+    name: test ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      # Keep build-machine paths out of binaries, mirroring release builds.
+      RUSTFLAGS: "--remap-path-prefix $HOME=~"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --manifest-path agent/Cargo.toml
-      - run: cargo build --release --manifest-path agent/Cargo.toml
+      - uses: Swatinem/rust-cache@v2
+      - name: Run tests
+        run: cargo test --locked --manifest-path agent/Cargo.toml
+      - name: Build release
+        run: cargo build --release --locked --manifest-path agent/Cargo.toml
+      - name: Build macOS menu bar app
+        if: runner.os == 'macOS'
+        run: bash scripts/build-menubar.sh
+      - name: Check Linux tray script
+        if: runner.os == 'Linux'
+        run: python3 -m py_compile linux/tm-tray.py

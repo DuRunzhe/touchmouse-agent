@@ -7,6 +7,12 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SRC="$ROOT/menubar/Sources"
+ARCH="${MENUBAR_ARCH:-$(uname -m)}"
+case "$ARCH" in
+  arm64) SWIFT_TARGET="arm64-apple-macos13.0" ;;
+  x86_64) SWIFT_TARGET="x86_64-apple-macos13.0" ;;
+  *) echo "不支持的构建架构: $ARCH" >&2; exit 1 ;;
+esac
 OUT="$ROOT/build/TouchMouse.app"
 AGENT="$ROOT/agent/target/release/tm-agent"
 ENTITLEMENTS="$ROOT/menubar/TouchMouse.entitlements"
@@ -24,13 +30,20 @@ swiftc \
   -O \
   -parse-as-library \
   -swift-version 5 \
-  -target arm64-apple-macos13.0 \
+  -target "$SWIFT_TARGET" \
   "$SRC"/*.swift \
   -o "$OUT/Contents/MacOS/TouchMouse"
 
 cp "$ROOT/menubar/Info.plist" "$OUT/Contents/Info.plist"
 cp "$AGENT" "$OUT/Contents/Resources/tm-agent"
 chmod +x "$OUT/Contents/Resources/tm-agent"
+cp "$ROOT/icons/AppIcon.icns" "$OUT/Contents/Resources/AppIcon.icns"
+if [ -d "$ROOT/menubar/Resources" ]; then
+  for lproj in "$ROOT/menubar/Resources"/*.lproj; do
+    [ -d "$lproj" ] || continue
+    cp -R "$lproj" "$OUT/Contents/Resources/"
+  done
+fi
 
 # 默认 ad-hoc 签名；发布或长期使用请设置 CODESIGN_IDENTITY 为你的 Developer ID，
 # 以便 macOS 的辅助功能授权在重编译后保留。

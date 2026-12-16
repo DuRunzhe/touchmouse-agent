@@ -55,7 +55,8 @@ final class AgentController: ObservableObject {
     @Published var status: AgentStatus?
     @Published var running = false
     @Published var trusted = false
-    @Published var errorText: String?
+    @Published var errorKey: String?
+    @Published var errorDetail: String?
 
     private var process: Process?
     private var timer: Timer?
@@ -99,7 +100,8 @@ final class AgentController: ObservableObject {
            isAlive(decoded.pid) {
             status = decoded
             running = true
-            errorText = nil
+            errorKey = nil
+            errorDetail = nil
             noteTransition(decoded.client.map { "\($0.name)@\($0.addr)" })
             noteGate()
             return
@@ -197,7 +199,7 @@ final class AgentController: ObservableObject {
         if running { return }
 
         guard let exe = Bundle.main.url(forResource: "tm-agent", withExtension: nil) else {
-            errorText = "找不到内置的 tm-agent"
+            errorKey = "errorAgentMissing"
             return
         }
 
@@ -221,9 +223,11 @@ final class AgentController: ObservableObject {
         do {
             try child.run()
             process = child
-            errorText = nil
+            errorKey = nil
+            errorDetail = nil
         } catch {
-            errorText = "启动失败：\(error.localizedDescription)"
+            errorKey = "errorStartFailed"
+            errorDetail = error.localizedDescription
         }
 
         Task { @MainActor in
@@ -313,6 +317,11 @@ enum QRCode {
 
 struct MenuView: View {
     @ObservedObject var controller: AgentController
+    @ObservedObject private var l10n = L10n.shared
+    @Environment(\.openWindow) private var openWindow
+    @EnvironmentObject private var updater: Updater
+    @StateObject private var startup = StartupManager()
+    @State private var settingsAnchor: NSView?
 
     private var gate: OnboardingState { controller.gateState }
 
@@ -330,17 +339,55 @@ struct MenuView: View {
             Divider()
 
             HStack {
-                Button(controller.running ? "重启" : "启动") {
+                Button(controller.running ? l10n.t("restart") : l10n.t("start")) {
                     controller.running ? controller.restart() : controller.startIfNeeded()
                 }
-                Button("日志") { controller.openLog() }
+                Button(l10n.t("logs")) { controller.openLog() }
                 Spacer()
-                Button("退出") { controller.quit() }
+                Button(l10n.t("quit")) { controller.quit() }
+            }
+            .controlSize(.small)
+
+            HStack {
+                Button {
+                    let menu = SettingsMenuController(l10n: l10n, startup: startup)
+                    menu.present(from: settingsAnchor)
+                } label: {
+                    HStack(spacing: 4) {
+                        Label(l10n.t("settings"), systemImage: "gearshape")
+                        Image(systemName: "chevron.down")
+                            .font(.caption2)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(l10n.t("settings")))
+                .background(MenuAnchorView { view in settingsAnchor = view })
+                Spacer()
+                Button {
+                    openAbout()
+                } label: {
+                    Label(l10n.t("about"), systemImage: "info.circle")
+                }
+                .accessibilityLabel(Text(l10n.t("about")))
             }
             .controlSize(.small)
         }
         .padding(12)
         .frame(width: 300)
+    }
+
+
+    private func openAbout() {
+        switch updater.state {
+        case .downloading, .verifying, .extracting, .installing, .done:
+            // An install is in flight: bring its progress window forward.
+            openWindow(id: "update")
+        default:
+            updater.check()
+            openWindow(id: "about")
+        }
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     // MARK: 头部 / 状态
@@ -350,6 +397,7 @@ struct MenuView: View {
             Circle()
                 .fill(stateColor)
                 .frame(width: 8, height: 8)
+                .accessibilityHidden(true)
             Text(stateText)
                 .font(.headline)
             Spacer()
@@ -364,9 +412,9 @@ struct MenuView: View {
     }
 
     private var stateText: String {
-        if gate == .accessibility { return "需要授权" }
-        if !controller.running { return "已停止" }
-        return isConnected ? "已连接" : "等待连接"
+        if gate == .accessibility { return l10n.t("needsPermission") }
+        if !controller.running { return l10n.t("stopped") }
+        return isConnected ? l10n.t("connected") : l10n.t("waiting")
     }
 
     private var stateColor: Color {
@@ -379,7 +427,7 @@ struct MenuView: View {
 
     private var accessibilityGuide: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("TouchMouse 需要「辅助功能」权限，才能控制指针、点击、滚动与键盘。授权前不显示配对信息。")
+            Text(l10n.t("accessibilityGuide"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -387,32 +435,33 @@ struct MenuView: View {
             OnboardingStep(
                 number: 1,
                 icon: "gearshape",
-                title: "打开系统设置",
-                detail: "点击下方按钮"
+                title: l10n.t("step1Title"),
+                detail: l10n.t("step1Detail")
             )
             OnboardingStep(
                 number: 2,
                 icon: "checkmark.circle",
-                title: "勾选 TouchMouse",
-                detail: "隐私与安全性 → 辅助功能"
+                title: l10n.t("step2Title"),
+                detail: l10n.t("step2Detail")
             )
             OnboardingStep(
                 number: 3,
                 icon: "bolt.fill",
-                title: "回到这里",
-                detail: "授权后自动继续，无需重启"
+                title: l10n.t("step3Title"),
+                detail: l10n.t("step3Detail")
             )
 
             Button {
                 controller.openAccessibility()
             } label: {
-                Label("打开系统设置", systemImage: "gearshape")
+                Label(l10n.t("openSettings"), systemImage: "gearshape")
                     .frame(maxWidth: .infinity)
             }
+            .accessibilityLabel(Text(l10n.t("openSettings")))
             .buttonStyle(.borderedProminent)
             .tint(.orange)
 
-            Text("改代码后重新编译的 App 需要重新勾选（签名变化会让系统忘记授权）。")
+            Text(l10n.t("recompileNote"))
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -425,12 +474,12 @@ struct MenuView: View {
     private var pairingSection: some View {
         if let status = controller.status {
             pairing(status)
-        } else if let errorText = controller.errorText {
-            Text(errorText)
+        } else if let errorKey = controller.errorKey {
+            Text(l10n.t(errorKey) + (controller.errorDetail.map { ": \($0)" } ?? ""))
                 .font(.caption)
                 .foregroundStyle(.red)
         } else {
-            Text("启动中…")
+            Text(l10n.t("starting"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -441,6 +490,7 @@ struct MenuView: View {
             HStack(spacing: 6) {
                 Image(systemName: isConnected ? "iphone.gen3" : "iphone.slash")
                     .foregroundStyle(isConnected ? Color.green : Color.secondary)
+                    .accessibilityHidden(true)
                 if let client = status.client {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(client.name)
@@ -459,7 +509,7 @@ struct MenuView: View {
                         }
                     }
                 } else {
-                    Text("手机尚未连接")
+                    Text(l10n.t("phoneNotConnected"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -475,9 +525,10 @@ struct MenuView: View {
                         .interpolation(.none)
                         .background(Color.white)
                         .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .accessibilityLabel(Text(l10n.t("qrCodeLabel")))
                 }
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("配对码")
+                    Text(l10n.t("pairingCode"))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                     Text(status.token)
@@ -492,7 +543,7 @@ struct MenuView: View {
                 Spacer(minLength: 0)
             }
 
-            Text("用 iPhone 扫描二维码，或在 App 里选择设备后输入配对码。")
+            Text(l10n.t("pairingHint"))
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -501,9 +552,11 @@ struct MenuView: View {
 
     private func durationText(since: Int) -> String {
         let elapsed = max(0, Int(Date().timeIntervalSince1970) - since)
-        if elapsed < 60 { return "\(elapsed) 秒" }
-        if elapsed < 3600 { return "\(elapsed / 60) 分 \(elapsed % 60) 秒" }
-        return "\(elapsed / 3600) 小时 \((elapsed % 3600) / 60) 分"
+        if elapsed < 60 { return String(format: l10n.t("durSeconds"), elapsed) }
+        if elapsed < 3600 {
+            return String(format: l10n.t("durMinutes"), elapsed / 60, elapsed % 60)
+        }
+        return String(format: l10n.t("durHours"), elapsed / 3600, (elapsed % 3600) / 60)
     }
 
     private func pairingURI(_ status: AgentStatus) -> String {
@@ -519,62 +572,69 @@ struct MenuView: View {
     private var capabilities: some View {
         let automation = controller.permissions?.automation == true
         return VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 4) {
-                Text("能力")
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(l10n.t("capabilities"))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 0)
-                Text("辅助功能")
+                Text(l10n.t("capAccessibility"))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-                    .frame(width: 46)
-                Text("自动化")
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.7)
+                    .frame(width: 62)
+                Text(l10n.t("capAutomation"))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-                    .frame(width: 40)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.7)
+                    .frame(width: 54)
             }
             Divider()
             CapabilityRow(
-                name: "指针 / 点击 / 右键 / 滚动",
+                name: l10n.t("capPointer"),
                 needsAutomation: false,
                 automationGranted: automation
             )
             CapabilityRow(
-                name: "键盘 / 文本 / 缩放",
+                name: l10n.t("capKeyboard"),
                 needsAutomation: false,
                 automationGranted: automation
             )
             CapabilityRow(
-                name: "Mission Control / 通知中心",
+                name: l10n.t("capMission"),
                 needsAutomation: false,
                 automationGranted: automation
             )
             CapabilityRow(
-                name: "App Exposé / 切换桌面 / 显示桌面",
+                name: l10n.t("capEnhanced"),
                 needsAutomation: true,
                 automationGranted: automation
             )
 
             if automation {
-                Text("全部能力已开启")
+                Text(l10n.t("allEnabled"))
                     .font(.caption2)
-                    .foregroundStyle(.green)
+                    .foregroundStyle(.primary)
             } else if controller.automationPending {
-                Text("正在检测「自动化」权限…")
+                Text(l10n.t("detectingAutomation"))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             } else {
                 Button {
                     controller.openAutomation()
                 } label: {
-                    Label("开启增强手势", systemImage: "wand.and.stars")
+                    Label(l10n.t("enableEnhanced"), systemImage: "wand.and.stars")
                         .frame(maxWidth: .infinity)
                 }
+                .accessibilityLabel(Text(l10n.t("enableEnhanced")))
                 .buttonStyle(.borderedProminent)
                 .tint(.blue)
                 .controlSize(.small)
 
-                Text("在「系统设置 → 隐私与安全性 → 自动化」中允许 TouchMouse 控制 System Events。")
+                Text(l10n.t("automationHint"))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -610,6 +670,8 @@ struct OnboardingStep: View {
             }
             Spacer(minLength: 0)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: "\(number). \(title). \(detail)"))
     }
 }
 
@@ -619,8 +681,19 @@ struct CapabilityRow: View {
     let needsAutomation: Bool
     let automationGranted: Bool
 
+    @ObservedObject private var l10n = L10n.shared
+
     private var available: Bool {
         !needsAutomation || automationGranted
+    }
+
+    private var statusText: String {
+        var parts = ["\(l10n.t("capAccessibility")): \(l10n.t("capEnabled"))"]
+        if needsAutomation {
+            let state = automationGranted ? l10n.t("capEnabled") : l10n.t("capDisabled")
+            parts.append("\(l10n.t("capAutomation")): \(state)")
+        }
+        return parts.joined(separator: ", ")
     }
 
     var body: some View {
@@ -628,13 +701,14 @@ struct CapabilityRow: View {
             Text(name)
                 .font(.caption)
                 .foregroundStyle(available ? .primary : .secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             Image(systemName: "checkmark.circle.fill")
                 .font(.caption2)
                 .foregroundStyle(.green)
-                .frame(width: 46)
+                .frame(width: 62)
+                .accessibilityHidden(true)
             Group {
                 if needsAutomation {
                     Image(systemName: automationGranted
@@ -646,9 +720,12 @@ struct CapabilityRow: View {
                 }
             }
             .font(.caption2)
-            .frame(width: 40)
+            .frame(width: 54)
+            .accessibilityHidden(true)
         }
-        .opacity(available ? 1 : 0.55)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(name))
+        .accessibilityValue(Text(statusText))
     }
 }
 
@@ -657,14 +734,27 @@ struct CapabilityRow: View {
 @main
 struct TouchMouseApp: App {
     @StateObject private var controller = AgentController()
+    @StateObject private var updater = Updater()
+    @ObservedObject private var l10n = L10n.shared
 
     var body: some Scene {
         MenuBarExtra {
-            MenuView(controller: controller)
+            MenuView(controller: controller).environmentObject(updater)
         } label: {
             Image(systemName: menuBarIcon)
+                .accessibilityLabel(Text("TouchMouse"))
         }
         .menuBarExtraStyle(.window)
+
+        Window(l10n.t("about"), id: "about") {
+            AboutView().environmentObject(updater)
+        }
+        .windowResizability(.contentSize)
+
+        Window(l10n.t("updateTitle"), id: "update") {
+            UpdateView().environmentObject(updater)
+        }
+        .windowResizability(.contentSize)
     }
 
     private var menuBarIcon: String {

@@ -1,0 +1,221 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # macOS arm64 hosted runners are capacity-constrained; cross-compile
+          # the arm64 slice on the Intel runner (Rust target + Swift target).
+          - os: macos-15-intel
+            target: aarch64-apple-darwin
+            asset: touchmouse-agent-aarch64-apple-darwin.tar.gz
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            asset: touchmouse-agent-x86_64-apple-darwin.tar.gz
+          # Pin the Linux baseline so x86_64 and ARM64 binaries share one glibc.
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            asset: touchmouse-agent-x86_64-unknown-linux-gnu.tar.gz
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            asset: touchmouse-agent-aarch64-unknown-linux-gnu.tar.gz
+    runs-on: ${{ matrix.os }}
+    env:
+      # Keep build-machine paths out of the published artifacts.
+      RUSTFLAGS: "--remap-path-prefix $HOME=~"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release
+        run: cargo build --release --locked --manifest-path agent/Cargo.toml --target ${{ matrix.target }}
+      - name: Package archive + sha256 sidecar
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist stage
+          cp "agent/target/${{ matrix.target }}/release/tm-agent" stage/
+          cp "agent/target/${{ matrix.target }}/release/tm-sim" stage/
+          files="tm-agent tm-sim"
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            cp linux/tm-tray.py stage/
+            cp linux/touchmouse.desktop stage/
+            files="$files tm-tray.py touchmouse.desktop"
+          fi
+          tar -czf "dist/${{ matrix.asset }}" -C stage $files
+          if command -v shasum >/dev/null 2>&1; then
+            shasum -a 256 "dist/${{ matrix.asset }}" | awk '{print $1}' > "dist/${{ matrix.asset }}.sha256"
+          else
+            sha256sum "dist/${{ matrix.asset }}" | awk '{print $1}' > "dist/${{ matrix.asset }}.sha256"
+          fi
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*
+      - name: Attach to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          prerelease: ${{ contains(github.ref_name, '-alpha') || contains(github.ref_name, '-beta') || contains(github.ref_name, '-rc') }}
+
+  # Developer ID signing + notarization of the arm64 menu bar app and binaries.
+  # Secrets never reach other jobs; they exist only in this tag-only job's
+  # environment and are consumed inside an ephemeral keychain.
+  #
+  # Required repository secrets:
+  #   TM_CERT_P12        base64 of a Developer ID Application .p12 (with key)
+  #   TM_CERT_PASSWORD   password protecting that .p12
+  #   TM_NOTARY_KEY      base64 of the App Store Connect API .p8
+  #   TM_NOTARY_KEY_ID   key id for that .p8
+  #   TM_NOTARY_ISSUER_ID issuer id for that .p8
+  # Required repository variables:
+  #   TM_TEAM_ID         Apple Developer Team ID
+  #   TM_SIGN_IDENTITY   "Developer ID Application: Name (TEAMID)"
+  macos-notarize:
+    name: sign + notarize macOS ${{ matrix.label }}
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15-intel
+            target: aarch64-apple-darwin
+            label: arm64
+            arch: arm64
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            label: x86_64
+            arch: x86_64
+    runs-on: ${{ matrix.os }}
+    env:
+      MENUBAR_ARCH: ${{ matrix.arch }}
+      AGENT_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Check signing configuration
+        env:
+          CERT_P12: ${{ secrets.TM_CERT_P12 }}
+          CERT_PASSWORD: ${{ secrets.TM_CERT_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.TM_NOTARY_KEY }}
+          NOTARY_KEY_ID: ${{ secrets.TM_NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.TM_NOTARY_ISSUER_ID }}
+          TEAM_ID: ${{ vars.TM_TEAM_ID }}
+          SIGN_IDENTITY: ${{ vars.TM_SIGN_IDENTITY }}
+        run: |
+          set -euo pipefail
+          missing=""
+          [ -n "$CERT_P12" ] || missing="$missing TM_CERT_P12"
+          [ -n "$CERT_PASSWORD" ] || missing="$missing TM_CERT_PASSWORD"
+          [ -n "$NOTARY_KEY" ] || missing="$missing TM_NOTARY_KEY"
+          [ -n "$NOTARY_KEY_ID" ] || missing="$missing TM_NOTARY_KEY_ID"
+          [ -n "$NOTARY_ISSUER_ID" ] || missing="$missing TM_NOTARY_ISSUER_ID"
+          [ -n "$TEAM_ID" ] || missing="$missing TM_TEAM_ID"
+          [ -n "$SIGN_IDENTITY" ] || missing="$missing TM_SIGN_IDENTITY"
+          if [ -n "$missing" ]; then
+            echo "::error::missing signing configuration:$missing"
+            exit 1
+          fi
+      - name: Build ${{ matrix.label }} agent
+        run: RUSTFLAGS="--remap-path-prefix $HOME=~" cargo build --release --locked --manifest-path agent/Cargo.toml --target ${{ matrix.target }}
+      - name: Import signing identity into an ephemeral keychain
+        env:
+          CERT_P12: ${{ secrets.TM_CERT_P12 }}
+          CERT_PASSWORD: ${{ secrets.TM_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          echo "$CERT_P12" | base64 --decode > /tmp/tm-cert.p12
+          security create-keychain -p ci build.keychain
+          security default-keychain -s build.keychain
+          security unlock-keychain -p ci build.keychain
+          security import /tmp/tm-cert.p12 -k build.keychain -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k ci build.keychain
+          security set-keychain-settings -lut 21600 build.keychain
+          security unlock-keychain -p "" "$HOME/Library/Keychains/login.keychain-db" || true
+          rm -f /tmp/tm-cert.p12
+      - name: Sign, notarize and staple the app
+        env:
+          TM_SIGN_IDENTITY: ${{ vars.TM_SIGN_IDENTITY }}
+          TM_NOTARY_KEY: ${{ secrets.TM_NOTARY_KEY }}
+          TM_NOTARY_KEY_ID: ${{ secrets.TM_NOTARY_KEY_ID }}
+          TM_NOTARY_ISSUER_ID: ${{ secrets.TM_NOTARY_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          echo "$TM_NOTARY_KEY" | base64 --decode > /tmp/AuthKey.p8
+          TM_NOTARY_KEY_FILE=/tmp/AuthKey.p8 VERSION="${GITHUB_REF_NAME#v}" bash scripts/notarize-macos-app.sh
+          rm -f /tmp/AuthKey.p8
+      - name: Sign the raw binaries and overwrite the ${{ matrix.label }} release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGN_IDENTITY: ${{ vars.TM_SIGN_IDENTITY }}
+        run: |
+          set -euo pipefail
+          codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "agent/target/${{ matrix.target }}/release/tm-agent"
+          codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "agent/target/${{ matrix.target }}/release/tm-sim"
+          tar -czf "touchmouse-agent-${{ matrix.target }}.tar.gz" -C "agent/target/${{ matrix.target }}/release" tm-agent tm-sim
+          shasum -a 256 "touchmouse-agent-${{ matrix.target }}.tar.gz" | awk '{print $1}' > "touchmouse-agent-${{ matrix.target }}.tar.gz.sha256"
+          gh release upload "$GITHUB_REF_NAME" \
+            "touchmouse-agent-${{ matrix.target }}.tar.gz" \
+            "touchmouse-agent-${{ matrix.target }}.tar.gz.sha256" \
+            --clobber
+      - name: Publish the notarized .app as a release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tar -czf "touchmouse-agent-${{ matrix.target }}.app.tar.gz" -C build TouchMouse.app
+          shasum -a 256 "touchmouse-agent-${{ matrix.target }}.app.tar.gz" | awk '{print $1}' > "touchmouse-agent-${{ matrix.target }}.app.tar.gz.sha256"
+          gh release upload "$GITHUB_REF_NAME" \
+            "touchmouse-agent-${{ matrix.target }}.app.tar.gz" \
+            "touchmouse-agent-${{ matrix.target }}.app.tar.gz.sha256" \
+            --clobber
+      - name: Clean up signing material
+        if: always()
+        run: |
+          security delete-keychain build.keychain 2>/dev/null || true
+          rm -f /tmp/tm-cert.p12 /tmp/AuthKey.p8
+
+  homebrew:
+    name: update Homebrew formula
+    needs: [build, macos-notarize]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Fill release hashes into Formula and Cask
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/fill-release-shas.sh "$GITHUB_REF_NAME"
+      - name: Commit the updated formula
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/touchmouse-agent.rb Casks/touchmouse.rb
+          if git diff --cached --quiet; then
+            echo "formula already up to date"
+          else
+            git commit -m "Update Homebrew formula for $GITHUB_REF_NAME"
+            git push origin HEAD:main
+          fi

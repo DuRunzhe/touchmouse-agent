@@ -10,7 +10,7 @@ checksum = "ace1a365f55004297f2cf24acfd96d02966246ca423385273b58a7dc873ee14d"
 
 [[package]]
 name = "tm-agent"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "qrcode",
 ]
